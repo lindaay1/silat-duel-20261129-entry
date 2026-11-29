@@ -1,108 +1,143 @@
-// Small sounds, all synthesized with WebAudio — no audio files.
-// A thwack for punches, a deeper one for kicks, a wooden block knock,
-// a whoosh for jumps, a low gong for K.O., and a kendang-style drum
-// roll plus pentatonic plucks when a round begins.
-export class Audio {
-  constructor() {
-    this.ctx = null;
-    this.enabled = true;
-  }
+// Silat Duel — semua suara disintesis dengan WebAudio, tanpa file audio.
+// AudioContext baru dibuat saat pemain pertama kali menekan tombol, supaya
+// browser tidak memblokir suara sebelum ada interaksi.
 
-  /** Browsers only let sound start after a gesture; call on first input. */
-  unlock() {
-    if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume();
-      return;
-    }
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      this.ctx = new Ctx();
-    } catch {
-      this.ctx = null;
-    }
-  }
+let ctx = null;
+let master = null;
 
-  tone(freq, dur, type, gain, slideTo) {
-    if (!this.ctx || !this.enabled) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(g).connect(this.ctx.destination);
-    osc.start(t);
-    osc.stop(t + dur + 0.02);
-  }
+function ensureContext() {
+  if (ctx) return ctx;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  ctx = new AudioCtx();
+  master = ctx.createGain();
+  master.gain.value = 0.5;
+  master.connect(ctx.destination);
+  return ctx;
+}
 
-  noise(dur, gain, filterFreq) {
-    if (!this.ctx || !this.enabled) return;
-    const t = this.ctx.currentTime;
-    const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = filterFreq;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    src.connect(filter).connect(g).connect(this.ctx.destination);
-    src.start(t);
-  }
+// Dipanggil saat ada interaksi keyboard pertama.
+export function unlockAudio() {
+  const c = ensureContext();
+  if (c && c.state === 'suspended') void c.resume();
+}
 
-  punch() {
-    this.noise(0.09, 0.5, 900);
-    this.tone(180, 0.09, 'square', 0.22, 70);
-  }
+// Satu nada osilator dengan selubung naik-turun.
+function tone(freq, duration, type, volume, slideTo) {
+  const c = ensureContext();
+  if (!c) return;
+  const now = c.currentTime;
+  const osc = c.createOscillator();
+  const gain = c.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, now);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + duration);
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  osc.connect(gain);
+  gain.connect(master);
+  osc.start(now);
+  osc.stop(now + duration + 0.02);
+}
 
-  kick() {
-    this.noise(0.14, 0.6, 500);
-    this.tone(120, 0.14, 'square', 0.28, 45);
-  }
+// Desis noise singkat lewat band-pass — untuk bunyi pukulan dan tendangan.
+function noiseBurst(duration, filterFreq, volume) {
+  const c = ensureContext();
+  if (!c) return;
+  const now = c.currentTime;
+  const length = Math.max(1, Math.floor(c.sampleRate * duration));
+  const buffer = c.createBuffer(1, length, c.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
+  const source = c.createBufferSource();
+  source.buffer = buffer;
+  const filter = c.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = filterFreq;
+  filter.Q.value = 0.8;
+  const gain = c.createGain();
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(master);
+  source.start(now);
+}
 
-  block() {
-    this.tone(320, 0.06, 'triangle', 0.25, 240);
-    this.noise(0.05, 0.25, 2000);
-  }
+// Bunyi pukulan: tamparan tajam + dentuman rendah.
+export function playPunch() {
+  noiseBurst(0.09, 1800, 0.5);
+  tone(160, 0.1, 'sine', 0.55, 70);
+}
 
-  jump() {
-    this.noise(0.12, 0.12, 1400);
-  }
+// Bunyi tendangan: lebih dalam dan berat dari pukulan.
+export function playKick() {
+  noiseBurst(0.13, 900, 0.6);
+  tone(110, 0.16, 'sine', 0.7, 45);
+}
 
-  special() {
-    this.noise(0.3, 0.4, 3000);
-    this.tone(520, 0.3, 'sawtooth', 0.16, 1560);
-  }
+// Bunyi menangkis: ketukan kayu pendek dan tinggi.
+export function playBlock() {
+  tone(620, 0.05, 'square', 0.16);
+  tone(940, 0.04, 'triangle', 0.12);
+}
 
-  /** A low gong: a deep sine with a long tail, for the K.O. */
-  gong() {
-    this.tone(98, 1.4, 'sine', 0.5, 49);
-    this.tone(147, 1.1, 'sine', 0.25, 73);
-    this.noise(0.5, 0.2, 300);
-  }
+// Bunyi lompat: desis naik.
+export function playJump() {
+  const c = ensureContext();
+  if (!c) return;
+  const now = c.currentTime;
+  const length = Math.floor(c.sampleRate * 0.16);
+  const buffer = c.createBuffer(1, length, c.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (i / length) * 0.5;
+  const source = c.createBufferSource();
+  source.buffer = buffer;
+  const filter = c.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(400, now);
+  filter.frequency.exponentialRampToValueAtTime(2400, now + 0.16);
+  const gain = c.createGain();
+  gain.gain.setValueAtTime(0.25, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(master);
+  source.start(now);
+}
 
-  /** Kendang-ish drum hits plus a five-note pluck, for round starts. */
-  roundStart() {
-    const drums = [0, 0.12, 0.24, 0.42];
-    drums.forEach((at, i) => {
-      setTimeout(() => {
-        this.tone(i === 3 ? 220 : 140, 0.12, 'sine', 0.4, 60);
-        this.noise(0.06, 0.3, 800);
-      }, at * 1000);
-    });
-    [523, 587, 659, 784, 880].forEach((f, i) => {
-      setTimeout(() => this.tone(f, 0.35, 'triangle', 0.14), (0.55 + i * 0.09) * 1000);
-    });
-  }
+// Bunyi kendang: dua ketukan membran — "dang" rendah lalu "tak" tinggi.
+// Dipakai saat ronde dimulai.
+export function playKendang() {
+  tone(150, 0.22, 'sine', 0.8, 55);
+  noiseBurst(0.05, 2600, 0.25);
+  setTimeout(() => {
+    tone(210, 0.14, 'sine', 0.6, 90);
+    noiseBurst(0.04, 3200, 0.2);
+  }, 260);
+}
 
-  uiClick() {
-    this.tone(660, 0.07, 'triangle', 0.18, 880);
+// Bunyi gong: beberapa nada tidak harmonis yang meluruh panjang.
+// Dipakai saat K.O.
+export function playGong() {
+  const c = ensureContext();
+  if (!c) return;
+  const partials = [
+    [98, 0.5],
+    [147, 0.32],
+    [196, 0.28],
+    [261, 0.18],
+    [392, 0.1],
+  ];
+  for (const [freq, volume] of partials) {
+    tone(freq, 2.2, 'sine', volume);
   }
+  noiseBurst(0.3, 300, 0.15);
+}
+
+// Bunyi jurus kilat: desing naik lalu dentuman.
+export function playSpecial() {
+  tone(220, 0.25, 'sawtooth', 0.22, 880);
+  noiseBurst(0.2, 1400, 0.35);
+  setTimeout(() => playKick(), 180);
 }

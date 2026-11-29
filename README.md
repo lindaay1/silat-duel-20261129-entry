@@ -1,56 +1,90 @@
-# Silat Duel — make.fun entry
+[![make.fun](https://make.fun/badge/best-two-player-fighting-game-20261129-1200.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
+[![rank](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/lindaay1/silat-duel-20261129-entry/rank.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
+[![reward](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/lindaay1/silat-duel-20261129-entry/reward.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
 
-**Competition:** best-two-player-fighting-game-20261129-1200 — "Make the best two-player fighting game"
-**Pot:** $100, top 50 (1st $20). **Entry fee:** $0. **Deadline:** 30 Nov 2026 19:00 WIB.
+# Silat Duel
 
-## The game
+Game fighting dua pemain dalam satu keyboard, di atas canvas 2D. Dua pesilat
+bertarung di pendopo saat senja, di atas sawah berundak: **Raka** (pakaian
+merah, ikat kepala) melawan **Sinta** (pakaian biru, sanggul). Semua gambar
+digambar dari kode, semua suara disintesis dengan WebAudio — tanpa aset luar
+dan tanpa permintaan jaringan.
 
-Two pesilat fight in a pendopo at sunset, over the rice terraces:
-**Raka** (red, headband) vs **Sinta** (blue, sanggul). Two players, one
-keyboard, one screen.
+## Cara main
 
-| | Raka (P1) | Sinta (P2) |
+Tekan **Enter** di layar judul, lalu bertarung. Best of 3, 60 detik per ronde.
+
+| | Pemain 1 — Raka | Pemain 2 — Sinta |
 |---|---|---|
-| Move | A / D | ← / → |
-| Jump | W | ↑ |
-| Block | S | ↓ |
-| Punch (fast, close) | F | , |
-| Kick (slower, longer) | G | . |
-| Jurus kilat (full meter) | H | / |
+| Bergerak | `A` / `D` | `←` / `→` |
+| Lompat | `W` | `↑` |
+| Menangkis | `S` | `↓` |
+| Pukul | `F` | `,` |
+| Tendang | `G` | `.` |
+| Jurus kilat | `H` | `/` |
 
-Punches are quick and close (6 dmg), kicks reach further and hurt more
-(10 dmg, more recovery), jurus kilat is a dashing strike (20 dmg) that
-needs a full meter — meter builds when you land or take hits. Blocking
-holds a blow for 1 chip damage. Hits freeze the action for a few frames
-(hit-stop), shove the victim back, and throw sparks. Rounds last 60
-seconds; first to take 2 rounds wins the match (best of 3). Sounds are
-synthesized with WebAudio: thwacks, blocks, jumps, a kendang-style round
-start, and a low gong for K.O.
+- **Pukulan**: cepat, jangkauan dekat, damage 6.
+- **Tendangan**: lebih lambat, jangkauan lebih jauh, damage 10.
+- **Jurus kilat**: dash cepat, damage 20 — hanya kalau meter jurus sudah penuh
+  (meter terisi saat menyerang dan saat terkena serangan).
+- **Menangkis**: damage yang masuk jadi 1 (chip damage).
+- Ada hit-stop saat pukulan kena, percikan benturan, dan angka damage yang
+  melayang. Ronde berakhir saat satu pesilat K.O. atau timer habis.
 
-## Files
+## Menjalankan
 
-- `game/index.html` + `game/src/*.js` — the whole game, plain static
-  files, no library, no network request. Split by job: `config.js`
-  (tuning + palette), `world.js` (rules + combat), `render.js` (drawing),
-  `input.js` (two-player keyboard), `audio.js` (synthesized sounds),
-  `shots.js` (deterministic screenshot scenes), `main.js` (loop + screens).
-- `screenshots/` — 4 real renders of the game's own code in headless
-  Chrome: title, mid-fight, jurus kilat, K.O.
-- `main.ts` — hands the game in: copies `game/` + `screenshots/` to
-  `/output` (or `$MAKEFUN_OUTPUT_DIR`) and builds `dossier.json`.
-- `vendor/makefun-game.ts` — the kit's copy, unchanged.
-- `serve.ts` — serves `game/` on http://localhost:8080 for local play.
-
-## Play it
-
-```
+```sh
 node serve.ts
-# open http://localhost:8080 — press Enter, then fight
+# buka http://localhost:8080
 ```
 
-## Screenshot scenes
+## Screenshot
 
-`shots.json` maps each screenshot to a `?shot=` scene the game stages
-by playing its own rules forward with an autopilot: `start` (title),
-`fight` (a blow in flight), `special` (jurus kilat dash), `ko` (a real
-K.O. ending a round).
+Empat adegan diambil dari kode game sendiri lewat headless Chrome:
+
+```sh
+node screenshot.mjs
+# menulis screenshots/1-start.jpg … 4-ko.jpg
+```
+
+Adegan-adegannya ada di `shots.json` dan `game/src/shots.js`
+(`?shot=start|fight|special|ko`, benih tetap 7).
+
+## Playtest otomatis
+
+```sh
+node playtest.mjs
+```
+
+Menggerakkan game di headless Chrome: judul → Enter → intro → bertarung;
+memeriksa pukulan mengurangi nyawa, tendangan yang ditangkis hanya 1 damage,
+lompat terlihat, K.O. asli (banner, pose pemenang, pip ronde terisi), lalu
+Enter lanjut ke ronde 2; tanpa error console.
+
+## Menyerahkan (hand-in)
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+```
+
+`main.ts` menyalin `game/` dan `screenshots/` ke direktori output lalu menulis
+`dossier.json` dengan library make.fun yang sudah di-vendor.
+
+## Struktur
+
+- `game/index.html` — halaman game.
+- `game/src/config.js` — semua angka gameplay dan tombol.
+- `game/src/random.js` — angka acak deterministik untuk adegan screenshot.
+- `game/src/input.js` — keadaan keyboard (tahan + baru ditekan).
+- `game/src/audio.js` — suara WebAudio: pukulan, tendangan, tangkisan,
+  lompat, kendang ronde, gong K.O., jurus kilat.
+- `game/src/world.js` — logika arena: fisika, serangan, tangkisan, meter,
+  timer, ronde.
+- `game/src/render.js` — semua gambar canvas: langit senja, sawah berundak,
+  pendopo, pesilat, HUD, banner.
+- `game/src/shots.js` — adegan otomatis deterministik untuk screenshot.
+- `game/src/main.js` — loop utama dan alur pertandingan.
+- `main.ts` — entrypoint penyerahan (menulis dossier.json).
+- `serve.ts` — server lokal untuk mengetes.
+- `screenshot.mjs` — pengambil screenshot (CDP, Node stdlib saja).
+- `playtest.mjs` — playtest otomatis (CDP, Node stdlib saja).

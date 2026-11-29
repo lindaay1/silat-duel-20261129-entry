@@ -1,77 +1,77 @@
-// Keyboard input for two players sharing one keyboard.
-// Player 1 (Raka): A/D move, W jump, S block, F punch, G kick, H jurus.
-// Player 2 (Sinta): arrows move/jump/block, "," punch, "." kick, "/" jurus.
-// Enter starts the match and rematches; the game also starts on click.
-export const P1_KEYS = {
-  left: 'KeyA',
-  right: 'KeyD',
-  jump: 'KeyW',
-  block: 'KeyS',
-  punch: 'KeyF',
-  kick: 'KeyG',
-  special: 'KeyH',
-};
+// Silat Duel — keadaan keyboard.
+// Mencatat tombol yang sedang ditahan dan tombol yang baru saja ditekan
+// (tekanan tepi), supaya satu ketukan tombol hanya memicu satu aksi.
+// Lompat punya antrean sendiri: satu ketukan lompat disimpan sampai dunia
+// memakainya (sekali, saat petarung di tanah), supaya ketukan yang datang
+// saat petarung belum netral (misalnya baru lepas menangkis) tidak hilang
+// begitu saja di antara frame.
 
-export const P2_KEYS = {
-  left: 'ArrowLeft',
-  right: 'ArrowRight',
-  jump: 'ArrowUp',
-  block: 'ArrowDown',
-  punch: 'Comma',
-  kick: 'Period',
-  special: 'Slash',
-};
+import { KEYS } from './config.js';
 
-const HANDLED = new Set([
-  ...Object.values(P1_KEYS),
-  ...Object.values(P2_KEYS),
-  'Enter',
-  'Space',
-]);
+const JUMP_KEYS = new Set([KEYS.p1.jump, KEYS.p2.jump]);
 
-/** Tracks which physical keys are held, and edge presses since last poll. */
-export class Input {
-  constructor() {
-    this.held = new Set();
-    this.pressed = new Set();
-    this.onKeyDown = (event) => {
-      if (HANDLED.has(event.code)) event.preventDefault();
-      if (!event.repeat) this.pressed.add(event.code);
-      this.held.add(event.code);
-    };
-    this.onKeyUp = (event) => {
-      this.held.delete(event.code);
-    };
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-  }
+export function createInput() {
+  const held = new Set();
+  const pressed = new Set();
+  const jumpQueue = new Set();
 
-  /** True while the mapped key is held down. */
-  down(keys, action) {
-    return this.held.has(keys[action]);
-  }
-
-  /** True once for a key pressed since the last frame; consumed on read. */
-  wasPressed(keys, action) {
-    const code = keys[action];
-    if (this.pressed.has(code)) {
-      this.pressed.delete(code);
-      return true;
+  function onKeyDown(event) {
+    // Panah dan spasi jangan menggulung halaman.
+    if (event.code.startsWith('Arrow') || event.code === 'Space') {
+      event.preventDefault();
     }
-    return false;
-  }
-
-  /** True once for a raw key pressed since the last frame. */
-  wasPressedCode(code) {
-    if (this.pressed.has(code)) {
-      this.pressed.delete(code);
-      return true;
+    if (!event.repeat) {
+      pressed.add(event.code);
+      if (JUMP_KEYS.has(event.code)) jumpQueue.add(event.code);
     }
-    return false;
+    held.add(event.code);
   }
 
-  /** Forget presses so a stale Enter cannot skip a screen. */
-  clearPressed() {
-    this.pressed.clear();
+  function onKeyUp(event) {
+    held.delete(event.code);
   }
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+
+  return {
+    // Apakah tombol ini sedang ditahan?
+    isHeld(code) {
+      return held.has(code);
+    },
+    // Apakah tombol ini baru ditekan sejak frame terakhir?
+    wasPressed(code) {
+      return pressed.has(code);
+    },
+    // Apakah ada ketukan lompat yang mengantre untuk tombol ini?
+    // Hanya mengintip, tidak memakai antrean.
+    jumpQueued(code) {
+      return jumpQueue.has(code);
+    },
+    // Memakai satu ketukan lompat yang mengantre (sekali saja).
+    consumeJump(code) {
+      const queued = jumpQueue.has(code);
+      jumpQueue.delete(code);
+      return queued;
+    },
+    // Mengosongkan antrean lompat (misalnya saat ronde baru dimulai).
+    clearJumpQueue() {
+      jumpQueue.clear();
+    },
+    // Dipanggil di akhir tiap frame: tekanan tepi hanya berlaku satu frame.
+    endFrame() {
+      pressed.clear();
+    },
+    // Untuk tes otomatis: menekan tombol tanpa keyboard sungguhan.
+    injectDown(code) {
+      if (!held.has(code)) {
+        pressed.add(code);
+        if (JUMP_KEYS.has(code)) jumpQueue.add(code);
+      }
+      held.add(code);
+    },
+    injectUp(code) {
+      held.delete(code);
+    },
+  };
 }

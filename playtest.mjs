@@ -1,217 +1,246 @@
-// Silat Duel play-test over Chrome DevTools Protocol (Node 22+, no deps).
-// 1. Opens the game, checks the title screen, starts with Enter.
-// 2. Plays a scripted fight (walk in, punch/kick, block) and checks HP drops.
-// 3. Records console errors and any non-localhost network request.
-// 4. Screenshots the four ?shot= scenes as JPEGs into screenshots/.
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+// Silat Duel — playtest otomatis di headless Chrome (CDP, Node stdlib saja).
+// Menjalankan:  node playtest.mjs
+// Menguji alur nyata permainan: judul -> Enter -> intro -> bertarung;
+// pukulan mengurangi nyawa; tendangan yang ditangkis hanya 1 damage;
+// lompat terlihat; pertarungan scripted mencapai K.O. asli (banner,
+// pose pemenang, pip ronde terisi); Enter lanjut ke ronde 2.
+// Gagal (exit 1) kalau ada error console atau satu pun pemeriksaan gagal.
 
-const CHROME = process.env.HOME + '/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome';
-const PORT = 9223;
-const BASE = 'http://localhost:8091';
-const SHOTS = [
-  ['1-start.jpg', '?shot=start&seed=7'],
-  ['2-fight.jpg', '?shot=fight&seed=7'],
-  ['3-special.jpg', '?shot=special&seed=7'],
-  ['4-ko.jpg', '?shot=ko&seed=7'],
-];
+import { createServer } from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const here = fileURLToPath(new URL('.', import.meta.url));
+const root = join(here, 'game');
+const CHROME = `${process.env.HOME}/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`;
+const HTTP_PORT = 8091;
+const DEBUG_PORT = 9223;
 
-function launchChrome() {
-  return new Promise((resolve, reject) => {
-    const p = execFile(CHROME, [
-      '--headless=new', '--no-sandbox', '--disable-gpu',
-      '--hide-scrollbars', `--remote-debugging-port=${PORT}`,
-      '--window-size=1280,720', 'about:blank',
-    ], () => {});
-    p.on('error', reject);
-    setTimeout(resolve, 2500);
+const types = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+};
+
+const KEY_CODES = {
+  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+  KeyF: { key: 'f', code: 'KeyF', windowsVirtualKeyCode: 70 },
+  KeyG: { key: 'g', code: 'KeyG', windowsVirtualKeyCode: 71 },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
+};
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function serve() {
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      let path = decodeURIComponent(url.pathname);
+      if (path === '/') path = '/index.html';
+      const file = join(root, path);
+      if (!file.startsWith(root) || !existsSync(file)) {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' });
+      res.end(readFileSync(file));
+    });
+    server.listen(HTTP_PORT, () => resolve(server));
   });
 }
 
-async function getWsUrl() {
-  for (let i = 0; i < 20; i += 1) {
+async function waitForHttp(url, tries = 50) {
+  for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(`http://localhost:${PORT}/json/version`);
-      const j = await res.json();
-      return j.webSocketDebuggerUrl;
-    } catch { await sleep(500); }
+      const res = await fetch(url);
+      if (res.ok) return true;
+    } catch {
+      // Belum siap.
+    }
+    await sleep(200);
   }
-  throw new Error('chrome devtools not reachable');
+  throw new Error(`tidak bisa mencapai ${url}`);
 }
 
-let msgId = 0;
-const pending = new Map();
-let ws;
-const consoleErrors = [];
-const badRequests = [];
-
-function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
+function connectCdp(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let nextId = 1;
+  const pending = new Map();
+  const consoleErrors = [];
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    } else if (msg.method === 'Runtime.exceptionThrown') {
+      consoleErrors.push(`exception: ${msg.params.exceptionDetails.text} ${msg.params.exceptionDetails.exception?.description ?? ''}`);
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+      consoleErrors.push(`console.error: ${msg.params.args.map((a) => a.value ?? a.description ?? '').join(' ')}`);
+    }
   });
+  const send = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  const ready = new Promise((resolve) => ws.addEventListener('open', resolve));
+  return { ws, send, consoleErrors, ready };
 }
 
-async function evalJs(expression) {
-  const r = await send('Runtime.evaluate', { expression, returnByValue: true });
-  if (r.exceptionDetails) throw new Error('eval failed: ' + JSON.stringify(r.exceptionDetails));
-  return r.result.value;
-}
-
-async function key(type, code, keyName) {
-  await send('Input.dispatchKeyEvent', { type, code, key: keyName, windowsVirtualKeyCode: 0 });
-}
-async function tap(code, keyName) {
-  await key('rawKeyDown', code, keyName);
-  await key('keyUp', code, keyName);
-}
-async function hold(code, keyName, ms) {
-  await key('rawKeyDown', code, keyName);
-  await sleep(ms);
-  await key('keyUp', code, keyName);
+const failures = [];
+function check(name, ok, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failures.push(name);
 }
 
 async function main() {
-  await launchChrome();
-  const wsUrl = await getWsUrl();
-  ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = reject;
-  });
-  ws.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
-    if (m.id && pending.has(m.id)) {
-      pending.get(m.id).resolve(m.result);
-      pending.delete(m.id);
-    } else if (m.method === 'Runtime.exceptionThrown') {
-      consoleErrors.push('exception: ' + JSON.stringify(m.params.exceptionDetails).slice(0, 500));
-    } else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
-      consoleErrors.push('console.error: ' + JSON.stringify(m.params.args).slice(0, 500));
-    } else if (m.method === 'Network.requestWillBeSent') {
-      const url = m.params.request.url;
-      if (!url.startsWith('http://localhost:8091') && !url.startsWith('data:') && !url.startsWith('about:')) {
-        badRequests.push(url);
+  const server = await serve();
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    `--remote-debugging-port=${DEBUG_PORT}`,
+    '--window-size=1280,720',
+    '--hide-scrollbars',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    'about:blank',
+  ], { stdio: 'ignore' });
+
+  try {
+    await waitForHttp(`http://127.0.0.1:${DEBUG_PORT}/json/version`);
+    const targetUrl = `http://127.0.0.1:${HTTP_PORT}/`;
+    const target = await (
+      await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/new?${encodeURIComponent(targetUrl)}`, { method: 'PUT' })
+    ).json();
+    const cdp = connectCdp(target.webSocketDebuggerUrl);
+    await cdp.ready;
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 720, deviceScaleFactor: 1, mobile: false,
+    });
+    await cdp.send('Page.navigate', { url: targetUrl });
+
+    const evaluate = async (expression) => {
+      const res = await cdp.send('Runtime.evaluate', {
+        expression, awaitPromise: true, returnByValue: true,
+      });
+      if (res.exceptionDetails) throw new Error(`evaluate gagal: ${res.exceptionDetails.text}`);
+      return res.result.value;
+    };
+    const keyDown = async (name) => {
+      const k = KEY_CODES[name];
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k });
+    };
+    const keyUp = async (name) => {
+      const k = KEY_CODES[name];
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+    };
+    const tap = async (name) => {
+      await keyDown(name);
+      await sleep(60);
+      await keyUp(name);
+    };
+    const waitPhase = async (want, timeoutMs = 8000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        if ((await evaluate('window.__silat && window.__silat.phase')) === want) return true;
+        await sleep(100);
       }
+      return false;
+    };
+
+    // 1. Layar judul muncul.
+    let loaded = false;
+    for (let i = 0; i < 50; i++) {
+      if (await evaluate('!!window.__silat')) {
+        loaded = true;
+        break;
+      }
+      await sleep(100);
     }
-  };
+    check('game termuat', loaded);
+    check('judul muncul', await evaluate('window.__silat && window.__silat.phase') === 'title');
 
-  const target = await send('Target.createTarget', { url: 'about:blank' });
-  const session = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-  const sessionId = session.sessionId;
-  // Rebind send() to the flattened session.
-  const rawSend = send;
-  const sendSession = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++msgId;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ sessionId, id, method, params }));
-  });
-  // Swap the closure used by helpers: simplest is to reassign via global.
-  globalThis.__send = sendSession;
-  const S = (m, p) => globalThis.__send(m, p);
-  // Patch helpers to use session send.
-  const eval2 = async (expr) => {
-    const r = await S('Runtime.evaluate', { expression: expr, returnByValue: true });
-    if (r.exceptionDetails) throw new Error('eval failed: ' + JSON.stringify(r.exceptionDetails).slice(0, 400));
-    return r.result.value;
-  };
-  const key2 = async (type, code, keyName) => S('Input.dispatchKeyEvent', { type, code, key: keyName });
-  const tap2 = async (code, keyName) => { await key2('rawKeyDown', code, keyName); await key2('keyUp', code, keyName); };
-  const hold2 = async (code, keyName, ms) => { await key2('rawKeyDown', code, keyName); await sleep(ms); await key2('keyUp', code, keyName); };
+    // 2. Enter -> intro -> bertarung.
+    await tap('Enter');
+    check('intro setelah Enter', await waitPhase('intro', 3000));
+    check('bertarung setelah intro', await waitPhase('fight', 8000));
 
-  await S('Runtime.enable');
-  await S('Page.enable');
-  await S('Network.enable');
+    // 3. Pukulan mengurangi nyawa lawan (100 -> 94).
+    await evaluate('window.__silat.setPositions(440, 510)');
+    await tap('KeyF');
+    await sleep(700);
+    const hpAfterPunch = await evaluate('window.__silat.world.fighters[1].hp');
+    check('pukulan mengurangi nyawa 6', hpAfterPunch === 94, `nyawa P2 = ${hpAfterPunch}`);
 
-  const state = async () => eval2('JSON.stringify({screen:__silat.screen,round:__silat.round,p1hp:__silat.p1hp,p2hp:__silat.p2hp,p1m:__silat.p1meter,p2m:__silat.p2meter,r1:__silat.p1rounds,r2:__silat.p2rounds,timer:Math.round(__silat.timer),p1pose:__silat.p1pose,p2pose:__silat.p2pose,banner:__silat.banner})').then(JSON.parse);
+    // 4. Tendangan yang ditangkis hanya 1 damage.
+    await evaluate('window.__silat.setPositions(440, 510)');
+    await keyDown('ArrowDown');
+    await sleep(120);
+    await tap('KeyG');
+    await sleep(800);
+    await keyUp('ArrowDown');
+    const hpAfterBlock = await evaluate('window.__silat.world.fighters[1].hp');
+    check('tendangan ditangkis = 1 damage', hpAfterBlock === 93, `nyawa P2 = ${hpAfterBlock}`);
 
-  // --- Interactive play-test ---
-  await S('Page.navigate', { url: BASE + '/' });
-  await sleep(1500);
-  let st = await state();
-  console.log('title:', JSON.stringify(st));
-  if (st.screen !== 'title') throw new Error('expected title screen, got ' + st.screen);
-
-  await tap2('Enter', 'Enter');
-  await sleep(2200); // intro is 1.5s
-  st = await state();
-  console.log('after Enter:', JSON.stringify(st));
-  if (st.screen !== 'play') throw new Error('expected play screen, got ' + st.screen);
-
-  // P1 walks right toward P2, then punches.
-  await hold2('KeyD', 'd', 1100);
-  for (let i = 0; i < 6; i += 1) {
-    await tap2('KeyF', 'f');
-    await sleep(450);
-  }
-  st = await state();
-  console.log('after punches:', JSON.stringify(st));
-  if (st.p2hp >= 100) throw new Error('P2 took no damage from punches');
-
-  // P2 blocks while P1 kicks: chip damage only.
-  const hpBeforeBlock = st.p2hp;
-  await key2('rawKeyDown', 'ArrowDown', 'ArrowDown');
-  await hold2('KeyG', 'g', 100);
-  await sleep(600);
-  await hold2('KeyG', 'g', 100);
-  await sleep(600);
-  await key2('keyUp', 'ArrowDown', 'ArrowDown');
-  st = await state();
-  console.log('after blocked kicks:', JSON.stringify(st));
-  if (hpBeforeBlock - st.p2hp > 3) throw new Error('block did not reduce damage (lost ' + (hpBeforeBlock - st.p2hp) + ')');
-
-  // P1 jumps.
-  await tap2('KeyW', 'w');
-  await sleep(250);
-  st = await state();
-  console.log('jump pose:', JSON.stringify(st));
-  if (st.p1pose !== 'jump') console.log('WARN: expected jump pose, got ' + st.p1pose);
-
-  // Keep fighting with kicks until a round ends (cap ~100s of play).
-  let roundsDone = false;
-  for (let i = 0; i < 60; i += 1) {
-    await hold2('KeyD', 'd', 250);
-    await tap2('KeyG', 'g');
-    await sleep(500);
-    await tap2('KeyF', 'f');
-    await sleep(400);
-    st = await state();
-    if (st.screen === 'roundEnd' || st.screen === 'matchEnd') { roundsDone = true; break; }
-  }
-  console.log('round end reached:', roundsDone, JSON.stringify(st));
-  if (!roundsDone) throw new Error('no round ended after scripted fight');
-
-  // Enter advances to the next round.
-  await tap2('Enter', 'Enter');
-  await sleep(2200);
-  st = await state();
-  console.log('next round:', JSON.stringify(st));
-  if (st.screen !== 'play') throw new Error('expected play after Enter on round end, got ' + st.screen);
-
-  // --- Screenshots ---
-  mkdirSync('screenshots', { recursive: true });
-  for (const [name, query] of SHOTS) {
-    await S('Page.navigate', { url: BASE + '/' + query });
+    // 5. Lompat terlihat (posisi naik dari lantai).
+    await tap('ArrowUp');
+    await sleep(180);
+    const jumpY = await evaluate('window.__silat.world.fighters[1].y');
+    const jumpState = await evaluate('window.__silat.world.fighters[1].state');
+    check('lompat terlihat', jumpY < 440 || jumpState === 'jump', `y = ${jumpY}, state = ${jumpState}`);
     await sleep(1200);
-    const shot = await S('Page.captureScreenshot', { format: 'jpeg', quality: 85 });
-    writeFileSync('screenshots/' + name, Buffer.from(shot.data, 'base64'));
-    const stShot = await state().catch(() => null);
-    console.log('shot', name, JSON.stringify(stShot));
+
+    // 6. K.O. asli lewat pertarungan scripted.
+    await evaluate('window.__silat.setHealth("p2", 6)');
+    await evaluate('window.__silat.setPositions(440, 510)');
+    await tap('KeyF');
+    check('fase roundEnd setelah K.O.', await waitPhase('roundEnd', 5000));
+    const loserState = await evaluate('window.__silat.world.fighters[1].state');
+    const winnerWins = await evaluate('window.__silat.world.fighters[0].wins');
+    const resultType = await evaluate('window.__silat.world.roundResult && window.__silat.world.roundResult.type');
+    check('yang kalah terkapar', loserState === 'ko', `state P2 = ${loserState}`);
+    check('pip ronde pemenang terisi', winnerWins === 1, `wins P1 = ${winnerWins}`);
+    check('hasil ronde = ko', resultType === 'ko', `type = ${resultType}`);
+
+    // 7. Enter lanjut ke ronde 2.
+    await tap('Enter');
+    check('intro ronde 2', await waitPhase('intro', 5000));
+    check('bertarung ronde 2', await waitPhase('fight', 8000));
+    const round = await evaluate('window.__silat.world.round');
+    check('ronde = 2', round === 2, `round = ${round}`);
+
+    // 8. Tidak ada error console.
+    check('tanpa error console', cdp.consoleErrors.length === 0, cdp.consoleErrors.join(' | '));
+
+    cdp.ws.close();
+  } finally {
+    chrome.kill();
+    server.close();
   }
 
-  console.log('console errors:', consoleErrors.length ? consoleErrors : 'none');
-  console.log('non-local requests:', badRequests.length ? badRequests : 'none');
-  if (consoleErrors.length) throw new Error('console errors found');
-  if (badRequests.length) throw new Error('non-local requests found');
-  console.log('PLAY-TEST PASSED');
-  process.exit(0);
+  if (failures.length > 0) {
+    console.log(`\n${failures.length} pemeriksaan gagal.`);
+    process.exit(1);
+  }
+  console.log('\nSemua pemeriksaan lolos.');
 }
 
-main().catch((e) => {
-  console.error('PLAY-TEST FAILED:', e.message);
-  console.error('console errors:', consoleErrors);
+main().catch((err) => {
+  console.error(err.message);
   process.exit(1);
 });

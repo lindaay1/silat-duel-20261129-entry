@@ -3,17 +3,79 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Silat Duel — Dua Pendekar, Satu Pendopo</title>
+<title>Silat Duel — Duel Dua Pesilat di Pendopo Senja</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #2b1a4e; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  /* Read aloud, never shown: the status line screen readers announce. */
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #1a0f2e;
+    color: #ffe0b2;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 16px;
+    box-sizing: border-box;
+  }
+  h1 {
+    margin: 0;
+    font-size: 28px;
+    letter-spacing: 4px;
+    color: #ffd54f;
+  }
+  canvas {
+    width: min(1240px, 96vw);
+    height: auto;
+    aspect-ratio: 16 / 9;
+    border: 3px solid #ffb300;
+    border-radius: 8px;
+    background: #2b1a4d;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  }
+  .controls {
+    display: flex;
+    gap: 48px;
+    flex-wrap: wrap;
+    justify-content: center;
+    font-size: 15px;
+    line-height: 1.7;
+  }
+  .controls b { color: #ffd54f; }
+  kbd {
+    background: #3a2a5e;
+    border: 1px solid #7e57c2;
+    border-bottom-width: 3px;
+    border-radius: 4px;
+    padding: 1px 7px;
+    font-family: inherit;
+    color: #fff;
+  }
+  footer { font-size: 13px; opacity: 0.75; }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Silat Duel: Raka dan Sinta bertarung di pendopo saat senja. Dua pemain, satu keyboard."></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<main>
+  <h1>SILAT DUEL</h1>
+  <canvas id="game" width="960" height="540"></canvas>
+  <div class="controls">
+    <div>
+      <b>PEMAIN 1 — Raka (merah)</b><br>
+      <kbd>A</kbd>/<kbd>D</kbd> gerak &nbsp; <kbd>W</kbd> lompat &nbsp; <kbd>S</kbd> tangkis<br>
+      <kbd>F</kbd> pukul &nbsp; <kbd>G</kbd> tendang &nbsp; <kbd>H</kbd> jurus kilat
+    </div>
+    <div>
+      <b>PEMAIN 2 — Sinta (biru)</b><br>
+      <kbd>←</kbd>/<kbd>→</kbd> gerak &nbsp; <kbd>↑</kbd> lompat &nbsp; <kbd>↓</kbd> tangkis<br>
+      <kbd>,</kbd> pukul &nbsp; <kbd>.</kbd> tendang &nbsp; <kbd>/</kbd> jurus kilat
+    </div>
+  </div>
+  <footer>Tekan Enter untuk mulai. Best of 3, 60 detik per ronde. Menangkis hanya menahan 1 damage.</footer>
+</main>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

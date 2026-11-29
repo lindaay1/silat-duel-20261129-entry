@@ -1,48 +1,42 @@
-// Silat Duel — a two-player fighting game (best-two-player-fighting-game-20261129-1200 entry).
+// Silat Duel — entrypoint (Node 22, standard library only).
 //
-// The game lives in game/: plain static files a desktop browser opens
-// offline — index.html plus its ES modules, no library, no network
-// request at all. Two pesilat, Raka in red and Sinta in blue, fight in
-// a pendopo at sunset over the rice fields: punches, kicks and a jurus
-// kilat special, blocks, jumps, health and meter bars, a 60-second
-// round timer, best of three rounds, and a K.O. banner with a winner.
-// Title screen, live fight with a HUD, and round/match end screens,
-// with WebAudio sounds synthesized in code.
+// Game-nya adalah file statis di game/ (game/index.html + modul ES, tanpa
+// library dan tanpa permintaan jaringan). Program ini menyalin game/ dan
+// screenshots/ dari samping file ini ke /output lalu menulis
+// /output/dossier.json — ringkasan yang dibaca juri — dengan library
+// make.fun yang sudah di-vendor.
 //
-// This program is the handover step. It stages the finished game and
-// its screenshots into the output directory and builds dossier.json,
-// the summary the judge reads, with the vendored make.fun library
-// (vendor/makefun-game.ts, kept untouched from the kit).
-//
-// Run it locally like this:
+// Di luar container grader, MAKEFUN_OUTPUT_DIR menggantikan /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-// then open out/game/index.html, or serve game/ with node serve.ts
-// and visit http://localhost:8080. Inside the grader's container
-// MAKEFUN_OUTPUT_DIR is not set, so the output goes to /output.
 
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-game.ts';
+import {
+  buildDossier,
+  DOSSIER_MAX_BYTES,
+  DOSSIER_MAX_IMAGES,
+  DossierError,
+  GAME_PATH_MAX_BYTES,
+  INDEX_HTML_MAX_BYTES,
+  type DossierCaps,
+} from './vendor/makefun-game.ts';
 
-// The folder this file sits in, and where the handover lands.
-const repoRoot = fileURLToPath(new URL('.', import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-// The scorer's own caps: only text_max_bytes changes the dossier's
-// bytes. The rest refuse an entry the scorer would refuse anyway —
-// more than 4 screenshots or one over 256 KiB; more than 993 files
-// in game/ or 48 MiB of game files in all; or a path under game/
-// longer than 1000 bytes. game/ shares /output's own 1000-entry cap
-// with screenshots/ and dossier.json, so we leave it room.
-const dossierCaps = {
+mkdirSync(out, { recursive: true });
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+}
+
+// Batas yang dipakai scorer: hanya text_max_bytes yang membentuk isi dossier;
+// sisanya menolak entri yang scorer juga akan tolak (lebih dari 4 screenshot
+// atau satu di atas 256 KiB; lebih dari 993 file di game/ atau 48 MiB, atau
+// path di bawah game/ di atas 1000 byte).
+const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -50,33 +44,84 @@ const dossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-// Count every file below a directory, following subfolders.
-function countFiles(dir: string): number {
-  let total = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    total += entry.isDirectory() ? countFiles(path) : 1;
+try {
+  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+} catch (err) {
+  if (!(err instanceof DossierError)) throw err;
+  console.error(reportRefusals(out, err));
+  process.exitCode = 1;
+}
+
+// Pemeriksaan cepat sebelum buildDossier menolak: menghitung file di game/,
+// memastikan index.html ada dan tidak kebesaran, dan memeriksa screenshot
+// (jumlah, ukuran, dan format PNG/JPEG dari 8 byte pertamanya). buildDossier
+// sendiri yang memutuskan; fungsi ini hanya menjelaskan alasannya.
+function reportRefusals(dir: string, err: Error): string {
+  const problems: string[] = [];
+  const fmt = (n: number) => n.toLocaleString('en-US');
+  const gameDir = join(dir, 'game');
+  const shotsDir = join(dir, 'screenshots');
+
+  let entries = 0;
+  let bytes = 0;
+  const walk = (path: string) => {
+    for (const e of readdirSync(path, { withFileTypes: true })) {
+      const full = join(path, e.name);
+      entries++;
+      if (e.isDirectory()) walk(full);
+      else if (e.isFile()) bytes += lstatSync(full).size;
+      else problems.push(`dossier: game/${e.name} bukan file biasa`);
+    }
+  };
+  try {
+    walk(gameDir);
+  } catch {
+    problems.push('dossier: game/ tidak bisa dibaca');
   }
-  return total;
+  if (entries > caps.game_max_files) {
+    problems.push(`dossier cap: game/ berisi ${fmt(entries)} entri (maks ${fmt(caps.game_max_files)})`);
+  }
+  if (bytes > caps.game_max_bytes) {
+    problems.push(`dossier cap: game/ berukuran ${fmt(bytes)} byte (maks ${fmt(caps.game_max_bytes)})`);
+  }
+  const indexPath = join(gameDir, 'index.html');
+  if (!existsSync(indexPath)) {
+    problems.push('dossier: game/index.html hilang');
+  } else if (lstatSync(indexPath).size > INDEX_HTML_MAX_BYTES) {
+    problems.push(`dossier cap: game/index.html ${fmt(lstatSync(indexPath).size)} byte (maks ${fmt(INDEX_HTML_MAX_BYTES)})`);
+  }
+
+  try {
+    const shots = readdirSync(shotsDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+    if (shots.length === 0) problems.push('dossier: screenshots/ kosong');
+    if (shots.length > DOSSIER_MAX_IMAGES) {
+      problems.push(`dossier cap: screenshots/ berisi ${shots.length} file (maks ${DOSSIER_MAX_IMAGES})`);
+    }
+    const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (const name of shots) {
+      const full = join(shotsDir, name);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(name)) {
+        problems.push(`dossier: screenshots/${name}: nama tidak valid`);
+      }
+      if (lstatSync(full).size > DOSSIER_MAX_BYTES) {
+        problems.push(`dossier cap: screenshots/${name} ${fmt(lstatSync(full).size)} byte (maks ${fmt(DOSSIER_MAX_BYTES)})`);
+      }
+      const head = readFileSync(full).subarray(0, 8);
+      const isPng = head.equals(pngHead);
+      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+      if (!isPng && !isJpeg) problems.push(`dossier: screenshots/${name} bukan PNG atau JPEG`);
+    }
+  } catch {
+    problems.push('dossier: screenshots/ tidak bisa dibaca');
+  }
+
+  const lines = [
+    'main.ts: dossier.json tidak ditulis:',
+    ...problems.map((p) => `  ${p}`),
+    `(buildDossier berhenti di: ${err.message})`,
+  ];
+  return lines.join('\n');
 }
-
-// Stage the game, then its screenshots (the first by name is the cover).
-mkdirSync(outputDir, { recursive: true });
-cpSync(join(repoRoot, 'game'), join(outputDir, 'game'), { recursive: true });
-mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
-const shotsDir = join(repoRoot, 'screenshots');
-if (existsSync(shotsDir)) {
-  cpSync(shotsDir, join(outputDir, 'screenshots'), { recursive: true });
-}
-
-// Build the dossier from what we just staged.
-const dossierPath = join(outputDir, 'dossier.json');
-writeFileSync(dossierPath, buildDossier(outputDir, dossierCaps));
-
-// A short handover summary, so a local run shows at a glance that
-// everything landed: how many game files, how many screenshots, and
-// how big the dossier came out.
-const gameFiles = countFiles(join(outputDir, 'game'));
-const shotFiles = countFiles(join(outputDir, 'screenshots'));
-const dossierBytes = statSync(dossierPath).size;
-console.log(`Silat Duel staged: ${gameFiles} game files, ${shotFiles} screenshots, dossier ${dossierBytes} bytes -> ${outputDir}`);
